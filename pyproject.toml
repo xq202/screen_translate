@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "screen-translate"
+version = "0.1.0"
+description = "Fedora screen region OCR & Ollama translation overlay"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "PyQt6>=6.4",
+    "Pillow>=9.0",
+    "requests>=2.28",
+]
+
+[project.optional-dependencies]
+local = [
+    "ctranslate2>=4.0",
+    "sentencepiece>=0.2",
+]
+
+[project.scripts]
+screen-translate = "screen_translate.app:main"
+
+[tool.setuptools.packages.find]
+include = ["screen_translate*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

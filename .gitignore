@@ -1,0 +1,23 @@
+# Python caches & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Virtual environments
+.build-venv/
+.build-venv-win/
+.venv/
+venv/
+
+# Build outputs & logs
+build/
+dist/
+build_windows.log
+*.part
+
+# Downloaded offline assets (fetched during build)
+models/
+tessdata/
+tesseract-win/
