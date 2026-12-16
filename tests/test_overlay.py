@@ -3,6 +3,7 @@
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
@@ -197,3 +198,82 @@ class TestMultiMonitorOverlay(unittest.TestCase):
             win1.changeEvent(act_event)
         self.assertFalse(win1.isVisible())
         self.assertEqual(len(finished_calls), 1)
+
+    def test_show_on_target_screen_win32_avoids_fullscreen_and_uses_phys_rect(self) -> None:
+        screen = self._app.primaryScreen()
+        img = Image.new("RGB", (400, 300), (255, 255, 255))
+        win = ScreenOverlayWindow(
+            screen=screen,
+            pil_image=img,
+            config=AppConfig(),
+            win32_phys_rect=(1920, 0, 3840, 1080),
+        )
+        try:
+            with (
+                patch.object(sys, "platform", "win32"),
+                patch("screen_translate.overlay._apply_win32_monitor_rect") as mock_apply,
+                patch.object(win, "showFullScreen") as mock_fs,
+                patch.object(win, "show") as mock_show,
+                patch.object(win, "activateWindow") as mock_act,
+            ):
+                win.show_on_target_screen(activate=False)
+                mock_fs.assert_not_called()
+                mock_show.assert_called_once()
+                mock_apply.assert_called_once_with(int(win.winId()), (1920, 0, 3840, 1080), activate=False)
+                mock_act.assert_not_called()
+
+                mock_apply.reset_mock()
+                mock_show.reset_mock()
+                win.show_on_target_screen(activate=True)
+                mock_fs.assert_not_called()
+                mock_show.assert_called_once()
+                mock_apply.assert_called_once_with(int(win.winId()), (1920, 0, 3840, 1080), activate=True)
+                mock_act.assert_called_once()
+        finally:
+            win.close()
+
+    def test_start_capture_win32_creates_two_distinct_monitor_overlays(self) -> None:
+        full = Image.new("RGB", (800, 300))
+        full.paste(Image.new("RGB", (400, 300), (220, 30, 30)), (0, 0))
+        full.paste(Image.new("RGB", (400, 300), (30, 30, 220)), (400, 0))
+
+        s1 = SimpleNamespace(name=lambda: "DISPLAY1", geometry=lambda: QRect(0, 0, 320, 240))
+        s2 = SimpleNamespace(name=lambda: "DISPLAY2", geometry=lambda: QRect(320, 0, 400, 300))
+        win32_monitors = {
+            r"\\.\DISPLAY1": (0, 0, 400, 300),
+            r"\\.\DISPLAY2": (400, 0, 800, 300),
+        }
+
+        controller = OverlayController()
+        activated_windows: list[ScreenOverlayWindow] = []
+        orig_activate = ScreenOverlayWindow.activateWindow
+
+        def fake_activate(self_win: ScreenOverlayWindow) -> None:
+            activated_windows.append(self_win)
+            orig_activate(self_win)
+
+        try:
+            with (
+                patch.object(sys, "platform", "win32"),
+                patch("screen_translate.overlay.QGuiApplication.screens", return_value=[s1, s2]),
+                patch("screen_translate.overlay.QGuiApplication.screenAt", return_value=s1),
+                patch("screen_translate.overlay.capture_fullscreen", return_value=full),
+                patch("screen_translate.overlay.get_win32_monitor_rects", return_value=win32_monitors),
+                patch("screen_translate.overlay.get_win32_virtual_screen_rect", return_value=(0, 0, 800, 300)),
+                patch("screen_translate.overlay._apply_win32_monitor_rect") as mock_apply,
+                patch.object(ScreenOverlayWindow, "windowHandle", return_value=None),
+                patch.object(ScreenOverlayWindow, "activateWindow", new=fake_activate),
+            ):
+                controller.start_capture(AppConfig())
+
+            self.assertEqual(len(controller._windows), 2)
+            w1, w2 = controller._windows
+            self.assertEqual(w1._win32_phys_rect, (0, 0, 400, 300))
+            self.assertEqual(w2._win32_phys_rect, (400, 0, 800, 300))
+            self.assertEqual(w1._pil_image.getpixel((50, 50)), (220, 30, 30))
+            self.assertEqual(w2._pil_image.getpixel((50, 50)), (30, 30, 220))
+            self.assertEqual(mock_apply.call_count, 2)
+            self.assertTrue(activated_windows)
+            self.assertTrue(all(win is w1 for win in activated_windows))
+        finally:
+            controller.close_all(notify_finished=False)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import sys
 from dataclasses import dataclass
 from typing import Callable
@@ -32,7 +33,13 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .capture import capture_fullscreen, slice_screen_image
+from .capture import (
+    capture_fullscreen,
+    get_win32_monitor_rects,
+    get_win32_virtual_screen_rect,
+    match_win32_monitor_rect,
+    slice_screen_image,
+)
 from .colors import BoxPalette, sample_box_palette
 from .config import AppConfig
 from .ocr import OcrBlock, recognize_blocks
@@ -219,6 +226,51 @@ def _resolve_block_overlaps(
     return placed
 
 
+def _apply_win32_monitor_rect(
+    hwnd: int,
+    phys_rect: tuple[int, int, int, int],
+    activate: bool = False,
+) -> None:
+    """Place a Win32 overlay window onto exact physical monitor bounds across mixed DPI."""
+    if sys.platform != "win32" or not hwnd:
+        return
+    left, top, right, bottom = phys_rect
+    width = right - left
+    height = bottom - top
+    if width <= 0 or height <= 0:
+        return
+    try:
+        user32 = ctypes.windll.user32
+        user32.SetWindowPos.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+        ]
+        user32.SetWindowPos.restype = ctypes.c_int
+        hwnd_topmost = ctypes.c_void_p(-1)
+        swp_noactivate = 0x0010
+        swp_showwindow = 0x0040
+        first_flags = swp_showwindow if activate else (swp_showwindow | swp_noactivate)
+        second_flags = swp_showwindow | swp_noactivate
+        # Repeat once in case WM_DPICHANGED resizes the window on cross-DPI monitor move.
+        for flags in (first_flags, second_flags):
+            user32.SetWindowPos(
+                ctypes.c_void_p(hwnd),
+                hwnd_topmost,
+                int(left),
+                int(top),
+                int(width),
+                int(height),
+                flags,
+            )
+    except Exception:
+        pass
+
+
 class ScreenOverlayWindow(QWidget):
     """Per-screen fullscreen window handling selection, loading HUD, and translation overlay."""
 
@@ -236,6 +288,7 @@ class ScreenOverlayWindow(QWidget):
         pil_image: Image.Image,
         config: AppConfig,
         on_open_settings: Callable[[], None] | None = None,
+        win32_phys_rect: tuple[int, int, int, int] | None = None,
     ) -> None:
         super().__init__(None)
         self._target_screen = screen
@@ -243,6 +296,7 @@ class ScreenOverlayWindow(QWidget):
         self._bg_qimage = _pil_to_qimage(pil_image)
         self._config = config
         self._on_open_settings = on_open_settings
+        self._win32_phys_rect = win32_phys_rect
 
         self._mode = self.MODE_SELECT
         self._superseded = False
@@ -348,14 +402,23 @@ class ScreenOverlayWindow(QWidget):
 
         self._toolbar.hide()
 
-    def show_on_target_screen(self) -> None:
-        self.winId()
+    def show_on_target_screen(self, activate: bool = True) -> None:
+        hwnd = int(self.winId())
         if self.windowHandle() is not None:
             self.windowHandle().setScreen(self._target_screen)
         self.setGeometry(self._target_screen.geometry())
-        self.showFullScreen()
-        self.raise_()
-        self.activateWindow()
+        if sys.platform == "win32":
+            self.show()
+            if self._win32_phys_rect is not None:
+                _apply_win32_monitor_rect(hwnd, self._win32_phys_rect, activate=activate)
+            if activate:
+                self.raise_()
+                self.activateWindow()
+        else:
+            self.showFullScreen()
+            self.raise_()
+            if activate:
+                self.activateWindow()
 
     def _current_drag_rect(self) -> QRect:
         return QRect(self._drag_start, self._drag_end).normalized()
@@ -765,6 +828,7 @@ class OverlayController:
             return
 
         full_img = capture_fullscreen(config.capture_backend)
+        cursor_screen = QGuiApplication.screenAt(QCursor.pos()) or screens[0]
 
         min_x = min(s.geometry().x() for s in screens)
         min_y = min(s.geometry().y() for s in screens)
@@ -772,23 +836,63 @@ class OverlayController:
         max_b = max(s.geometry().y() + s.geometry().height() for s in screens)
         virt_rect = (min_x, min_y, max_r - min_x, max_b - min_y)
 
+        if sys.platform == "win32":
+            win32_monitors = get_win32_monitor_rects()
+            win32_virt = get_win32_virtual_screen_rect()
+            if win32_monitors and win32_virt is None:
+                vx0 = min(r[0] for r in win32_monitors.values())
+                vy0 = min(r[1] for r in win32_monitors.values())
+                vx1 = max(r[2] for r in win32_monitors.values())
+                vy1 = max(r[3] for r in win32_monitors.values())
+                win32_virt = (vx0, vy0, vx1 - vx0, vy1 - vy0)
+        else:
+            win32_monitors = {}
+            win32_virt = None
+
+        used_monitor_names: set[str] = set()
+        active_win: ScreenOverlayWindow | None = None
         for screen in screens:
             g = screen.geometry()
-            screen_img = slice_screen_image(
-                full_img,
-                (g.x(), g.y(), g.width(), g.height()),
-                virt_rect,
-            )
+            phys_rect: tuple[int, int, int, int] | None = None
+            if sys.platform == "win32" and win32_monitors:
+                _, phys_rect = match_win32_monitor_rect(
+                    screen.name(),
+                    (g.x(), g.y(), g.width(), g.height()),
+                    win32_monitors,
+                    used_monitor_names,
+                )
+
+            if phys_rect is not None and win32_virt is not None:
+                screen_img = slice_screen_image(
+                    full_img,
+                    (phys_rect[0], phys_rect[1], phys_rect[2] - phys_rect[0], phys_rect[3] - phys_rect[1]),
+                    win32_virt,
+                )
+            else:
+                screen_img = slice_screen_image(
+                    full_img,
+                    (g.x(), g.y(), g.width(), g.height()),
+                    virt_rect,
+                )
+
             win = ScreenOverlayWindow(
                 screen=screen,
                 pil_image=screen_img,
                 config=config,
                 on_open_settings=self._on_open_settings,
+                win32_phys_rect=phys_rect,
             )
             win.selection_started.connect(self._on_selection_started)
             win.closed_signal.connect(lambda w=win: self._on_window_closed(w))
             self._windows.append(win)
-            win.show_on_target_screen()
+            is_cursor_screen = screen == cursor_screen
+            win.show_on_target_screen(activate=is_cursor_screen)
+            if is_cursor_screen:
+                active_win = win
+
+        if active_win is not None:
+            active_win.raise_()
+            active_win.activateWindow()
 
     def _on_selection_started(self, active_win: ScreenOverlayWindow) -> None:
         for win in list(self._windows):

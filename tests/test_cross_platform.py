@@ -18,7 +18,11 @@ from PIL import Image
 from PyQt6.QtWidgets import QApplication, QMenu
 
 from screen_translate.app import ScreenTranslateApp
-from screen_translate.capture import detect_backends
+from screen_translate.capture import (
+    detect_backends,
+    match_win32_monitor_rect,
+    slice_screen_image,
+)
 from screen_translate.config import AppConfig
 from screen_translate.desktop import DesktopPaths, ensure_cli_wrapper
 from screen_translate.local_translator import _prepare_windows_dll_dirs
@@ -241,3 +245,49 @@ class TestCrossPlatform(unittest.TestCase):
         self.assertEqual([a.text() for a in model_actions], ["qwen2.5:7b", "llama3.2"])
         self.assertTrue(model_actions[0].isChecked())
         self.assertFalse(model_actions[1].isChecked())
+
+    def test_match_win32_monitor_rect_and_slice_mixed_dpi_and_negative_coords(self) -> None:
+        # Case 1: Mixed DPI side-by-side (125% primary 1536x864 logical + 100% secondary 1920x1080)
+        full = Image.new("RGB", (3840, 1080))
+        full.paste(Image.new("RGB", (1920, 1080), (200, 10, 10)), (0, 0))
+        full.paste(Image.new("RGB", (1920, 1080), (10, 10, 200)), (1920, 0))
+
+        win32_monitors = {
+            r"\\.\DISPLAY1": (0, 0, 1920, 1080),
+            r"\\.\DISPLAY2": (1920, 0, 3840, 1080),
+        }
+        win32_virt = (0, 0, 3840, 1080)
+        used: set[str] = set()
+
+        k1, r1 = match_win32_monitor_rect("DISPLAY1", (0, 0, 1536, 864), win32_monitors, used)
+        k2, r2 = match_win32_monitor_rect("DISPLAY2", (1536, 0, 1920, 1080), win32_monitors, used)
+        self.assertEqual((k1, r1), (r"\\.\DISPLAY1", (0, 0, 1920, 1080)))
+        self.assertEqual((k2, r2), (r"\\.\DISPLAY2", (1920, 0, 3840, 1080)))
+
+        crop1 = slice_screen_image(full, (r1[0], r1[1], r1[2] - r1[0], r1[3] - r1[1]), win32_virt)
+        crop2 = slice_screen_image(full, (r2[0], r2[1], r2[2] - r2[0], r2[3] - r2[1]), win32_virt)
+        self.assertEqual(crop1.size, (1920, 1080))
+        self.assertEqual(crop2.size, (1920, 1080))
+        self.assertEqual(crop1.getpixel((1919, 540)), (200, 10, 10))
+        self.assertEqual(crop2.getpixel((0, 540)), (10, 10, 200))
+
+        # Case 2: Negative coordinates (Monitor 2 left of primary Monitor 1) + distance fallback
+        full_neg = Image.new("RGB", (3840, 1080))
+        full_neg.paste(Image.new("RGB", (1920, 1080), (10, 200, 10)), (0, 0))
+        full_neg.paste(Image.new("RGB", (1920, 1080), (200, 200, 10)), (1920, 0))
+        neg_monitors = {
+            r"\\.\DISPLAY2": (-1920, 0, 0, 1080),
+            r"\\.\DISPLAY1": (0, 0, 1920, 1080),
+        }
+        neg_virt = (-1920, 0, 3840, 1080)
+        used_neg: set[str] = set()
+
+        _, nr1 = match_win32_monitor_rect("UNKNOWN_PRIMARY", (0, 0, 1920, 1080), neg_monitors, used_neg)
+        _, nr2 = match_win32_monitor_rect("UNKNOWN_LEFT", (-1920, 0, 1920, 1080), neg_monitors, used_neg)
+        self.assertEqual(nr1, (0, 0, 1920, 1080))
+        self.assertEqual(nr2, (-1920, 0, 0, 1080))
+
+        neg_crop1 = slice_screen_image(full_neg, (nr1[0], nr1[1], nr1[2] - nr1[0], nr1[3] - nr1[1]), neg_virt)
+        neg_crop2 = slice_screen_image(full_neg, (nr2[0], nr2[1], nr2[2] - nr2[0], nr2[3] - nr2[1]), neg_virt)
+        self.assertEqual(neg_crop1.getpixel((100, 100)), (200, 200, 10))
+        self.assertEqual(neg_crop2.getpixel((100, 100)), (10, 200, 10))
