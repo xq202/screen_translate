@@ -4,7 +4,9 @@
 
 ## Tính năng
 
-- **Dịch đa ngôn ngữ 100% Offline (mặc định)**: Tích hợp sẵn model dịch `NLLB-200 distilled 600M` INT8 trên CTranslate2 (200 ngôn ngữ, tự nhận diện chữ Anh/Trung/Nhật/Hàn/Nga/Việt...), không cần cài Ollama hay kết nối mạng; vẫn hỗ trợ chuyển sang **Ollama** trong Cài đặt hoặc khay hệ thống.
+- **Dịch đa ngôn ngữ 100% Offline (mặc định)**: Tích hợp sẵn model dịch `NLLB-200 distilled 600M` INT8 trên CTranslate2 (200 ngôn ngữ, tự nhận diện chữ Anh/Trung/Nhật/Hàn/Nga/Việt...), không cần cài Ollama hay kết nối mạng.
+- **Dịch Online chất lượng cao**: Hỗ trợ **Google Translate** (miễn phí, không cần API key) hoặc **OpenAI-compatible API** (OpenAI, Gemini, DeepSeek, OpenRouter...), chuyển nhanh ngay trong menu khay hệ thống hoặc **Cài đặt**.
+- **Hỗ trợ Ollama cục bộ**: Tùy chọn kết nối server Ollama local (ví dụ `HY-MT1.5-1.8B`, `TranslateGemma`, `Qwen2.5`).
 - **OCR đa ngôn ngữ đóng gói sẵn**: Đóng gói sẵn 10 bộ `tessdata_fast`: `eng`, `vie`, `chi_sim`, `chi_tra`, `jpn`, `kor`, `fra`, `deu`, `spa`, `rus` (kèm preset hỗn hợp như `chi_sim+eng`, `jpn+eng`, `kor+eng`).
 - **Chụp vùng linh hoạt**: Đóng băng màn hình khi kéo chọn vùng, hỗ trợ HiDPI / Fractional Scaling và đa màn hình (`spectacle` trên KDE, `grim` trên wlroots, `gnome-screenshot` trên GNOME, `ImageGrab` trên Windows).
 - **OCR tại chỗ theo đoạn văn**: Dùng `libtesseract.so` / `tesseract.exe` (đóng gói sẵn trong bản standalone), tự nhóm từ/dòng thành từng đoạn kèm tọa độ chính xác.

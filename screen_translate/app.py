@@ -205,6 +205,7 @@ class ScreenTranslateApp(QObject):
         engine_group = QActionGroup(self._engine_menu)
         for label, value in (
             ("Local tích hợp (Offline)", "local"),
+            ("Online (Google Translate / API)", "online"),
             ("Ollama (Server cục bộ)", "ollama"),
         ):
             act = QAction(label, self._engine_menu, checkable=True)
@@ -399,9 +400,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--engine",
-        choices=("local", "ollama"),
+        choices=("online", "local", "ollama"),
         default=None,
-        help="Chọn engine dịch dùng kèm --test-translate (local hoặc ollama).",
+        help="Chọn engine dịch dùng kèm --test-translate (online, local hoặc ollama).",
     )
     return parser.parse_args(argv)
 

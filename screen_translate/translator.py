@@ -10,6 +10,7 @@ import requests
 
 from .local_translator import translate_blocks_local
 from .ocr import OcrBlock
+from .online_translator import extract_json_object, strip_think_tags, translate_blocks_online
 
 if TYPE_CHECKING:
     from .config import AppConfig
@@ -17,42 +18,6 @@ if TYPE_CHECKING:
 
 class TranslationError(RuntimeError):
     """Raised when Ollama is unreachable or fails to translate."""
-
-
-_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
-_CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
-
-
-def strip_think_tags(text: str) -> str:
-    """Remove model reasoning blocks such as <think>...</think>."""
-    return _THINK_RE.sub("", text).strip()
-
-
-def extract_json_object(text: str) -> dict[str, str] | None:
-    """Best-effort extraction of a JSON dictionary from LLM output."""
-    cleaned = strip_think_tags(text)
-    fence_match = _CODE_FENCE_RE.search(cleaned)
-    if fence_match:
-        cleaned = fence_match.group(1).strip()
-
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start == -1 or end == -1 or end <= start:
-        return None
-
-    candidate = cleaned[start : end + 1]
-    try:
-        parsed = json.loads(candidate)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(parsed, dict):
-        return None
-
-    result: dict[str, str] = {}
-    for k, v in parsed.items():
-        if v is not None:
-            result[str(k)] = str(v).strip()
-    return result
 
 
 def list_models(base_url: str = "http://localhost:11434", timeout: float = 5.0) -> list[str]:
@@ -127,6 +92,28 @@ def resolve_model(
     return mt_models[0] if mt_models else pool[0]
 
 
+_HY_MT_STOP_TOKENS = (
+    "<｜hy_place▁holder▁no▁2｜>",
+    "<｜hy_end▁of▁sentence｜>",
+    "<｜hy_User｜>",
+)
+
+
+def _post_ollama(url: str, payload: dict[str, object], timeout: float) -> dict:
+    try:
+        resp = requests.post(url, json=payload, timeout=timeout)
+        resp.raise_for_status()
+        data = resp.json()
+    except requests.RequestException as exc:
+        raise TranslationError(f"Ollama request failed: {exc}") from exc
+    except ValueError as exc:
+        raise TranslationError(f"Invalid JSON from Ollama: {exc}") from exc
+
+    if isinstance(data, dict) and data.get("error"):
+        raise TranslationError(f"Ollama error: {data['error']}")
+    return data if isinstance(data, dict) else {}
+
+
 def _chat_completion(
     base_url: str,
     model: str,
@@ -151,23 +138,42 @@ def _chat_completion(
     if json_mode:
         payload["format"] = "json"
 
-    try:
-        resp = requests.post(url, json=payload, timeout=timeout)
-        resp.raise_for_status()
-        data = resp.json()
-    except requests.RequestException as exc:
-        raise TranslationError(f"Ollama request failed: {exc}") from exc
-    except ValueError as exc:
-        raise TranslationError(f"Invalid JSON from Ollama: {exc}") from exc
-
-    if isinstance(data, dict) and data.get("error"):
-        raise TranslationError(f"Ollama error: {data['error']}")
-
-    message = data.get("message") if isinstance(data, dict) else None
+    data = _post_ollama(url, payload, timeout)
+    message = data.get("message")
     content = message.get("content", "") if isinstance(message, dict) else ""
     if not isinstance(content, str) or not content.strip():
         raise TranslationError("Ollama returned an empty translation.")
     return strip_think_tags(content)
+
+
+def _raw_generate(
+    base_url: str,
+    model: str,
+    prompt: str,
+    timeout: float = 60.0,
+    options: dict[str, object] | None = None,
+) -> str:
+    """Invoke Ollama /api/generate with raw=True to bypass broken GGUF chat templates."""
+    url = base_url.rstrip("/") + "/api/generate"
+    payload: dict[str, object] = {
+        "model": model,
+        "prompt": prompt,
+        "raw": True,
+        "stream": False,
+        "options": options if options is not None else {"temperature": 0.1},
+    }
+    data = _post_ollama(url, payload, timeout)
+    content = data.get("response", "")
+    if not isinstance(content, str) or not content.strip():
+        raise TranslationError("Ollama returned an empty translation.")
+    cleaned = strip_think_tags(content)
+    for tok in (*_HY_MT_STOP_TOKENS, "<｜hy_begin▁of▁sentence｜>", "<｜hy_Assistant｜>"):
+        if tok in cleaned:
+            cleaned = cleaned.split(tok, 1)[0]
+    cleaned = cleaned.strip()
+    if not cleaned:
+        raise TranslationError("Ollama returned an empty translation.")
+    return cleaned
 
 
 def _source_clause(source_language: str) -> str:
@@ -209,6 +215,26 @@ def _clean_single_output(out: str, source_text: str) -> str:
     return cleaned
 
 
+_ZH_TARGET_NAMES: dict[str, str] = {
+    "vietnamese": "越南语",
+    "tiếng việt": "越南语",
+    "english": "英语",
+    "chinese": "中文",
+    "chinese (simplified)": "中文",
+    "chinese (traditional)": "繁体中文",
+    "japanese": "日语",
+    "korean": "韩语",
+    "french": "法语",
+    "german": "德语",
+    "spanish": "西班牙语",
+    "russian": "俄语",
+    "thai": "泰语",
+    "indonesian": "印尼语",
+    "portuguese": "葡萄牙语",
+    "italian": "意大利语",
+}
+
+
 def _build_dedicated_mt_prompt(
     mt_family: str,
     text: str,
@@ -220,9 +246,10 @@ def _build_dedicated_mt_prompt(
     src = source_language.strip()
 
     if mt_family == "hy-mt":
-        if "chinese" in src.lower() or "chinese" in tgt.lower():
+        zh_tgt = _ZH_TARGET_NAMES.get(tgt.lower())
+        if ("chinese" in src.lower() or "chinese" in tgt.lower()) and zh_tgt:
             prompt = (
-                f"将以下文本翻译为{tgt}，只能输出翻译后的结果，不要额外解释：\n\n{text}"
+                f"将以下文本翻译为{zh_tgt}，注意只需要输出翻译后的结果，不要额外解释：\n\n{text}"
             )
         else:
             prompt = (
@@ -259,6 +286,20 @@ def _translate_single(
         mt_prompt, mt_opts = _build_dedicated_mt_prompt(
             mt_family, text, source_language, target_language
         )
+        if mt_family == "hy-mt":
+            raw_prompt = f"<｜hy_begin▁of▁sentence｜><｜hy_User｜>{mt_prompt}<｜hy_Assistant｜>"
+            merged_opts = dict(mt_opts)
+            merged_opts["stop"] = list(_HY_MT_STOP_TOKENS)
+            return _clean_single_output(
+                _raw_generate(
+                    base_url=base_url,
+                    model=model,
+                    prompt=raw_prompt,
+                    timeout=timeout,
+                    options=merged_opts,
+                ),
+                text,
+            )
         return _clean_single_output(
             _chat_completion(
                 base_url=base_url,
@@ -409,7 +450,19 @@ def translate_blocks_for_config(
     blocks: Sequence[OcrBlock],
     config: "AppConfig",
 ) -> dict[int, str]:
-    """Dispatch OCR block translation to the configured engine ('local' or 'ollama')."""
+    """Dispatch OCR block translation to the configured engine ('online', 'local', or 'ollama')."""
+    if config.translation_engine == "online":
+        return translate_blocks_online(
+            blocks,
+            provider=config.online_provider,
+            source_language=config.source_language,
+            target_language=config.target_language,
+            api_url=config.online_api_url,
+            api_key=config.online_api_key,
+            model=config.online_model,
+            custom_prompt=config.custom_prompt,
+            timeout=float(config.timeout_seconds),
+        )
     if config.translation_engine == "local":
         return translate_blocks_local(
             blocks,

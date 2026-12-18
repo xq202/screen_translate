@@ -14,7 +14,11 @@ class TestConfig(unittest.TestCase):
             cfg = AppConfig(
                 ollama_url="http://127.0.0.1:11434",
                 ollama_model="qwen2.5:7b",
-                translation_engine="ollama",
+                translation_engine="online",
+                online_provider="openai_compat",
+                online_api_url="https://api.example.com/v1",
+                online_api_key="sk-secret",
+                online_model="gpt-4o-mini",
                 target_language="Vietnamese",
                 ocr_languages="eng+jpn",
                 overlay_opacity=0.85,
@@ -25,7 +29,11 @@ class TestConfig(unittest.TestCase):
             loaded = AppConfig.load(cfg_path)
             self.assertEqual(loaded.ollama_url, "http://127.0.0.1:11434")
             self.assertEqual(loaded.ollama_model, "qwen2.5:7b")
-            self.assertEqual(loaded.translation_engine, "ollama")
+            self.assertEqual(loaded.translation_engine, "online")
+            self.assertEqual(loaded.online_provider, "openai_compat")
+            self.assertEqual(loaded.online_api_url, "https://api.example.com/v1")
+            self.assertEqual(loaded.online_api_key, "sk-secret")
+            self.assertEqual(loaded.online_model, "gpt-4o-mini")
             self.assertEqual(loaded.target_language, "Vietnamese")
             self.assertEqual(loaded.ocr_languages, "eng+jpn")
             self.assertEqual(loaded.overlay_opacity, 0.85)

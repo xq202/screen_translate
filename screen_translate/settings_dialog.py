@@ -105,6 +105,7 @@ class SettingsDialog(QDialog):
 
         self._engine_combo = QComboBox()
         self._engine_combo.addItem("Local tích hợp (Offline đa ngôn ngữ)", "local")
+        self._engine_combo.addItem("Online (Google Translate / API)", "online")
         self._engine_combo.addItem("Ollama (Server cục bộ)", "ollama")
         self._engine_combo.currentIndexChanged.connect(self._update_engine_ui)
         form.addRow("Engine dịch:", self._engine_combo)
@@ -114,9 +115,53 @@ class SettingsDialog(QDialog):
         self._local_engine_status.setStyleSheet("color: #64748B; font-size: 11px;")
         form.addRow("", self._local_engine_status)
 
+        self._online_group = QWidget(page)
+        online_root = QVBoxLayout(self._online_group)
+        online_root.setContentsMargins(0, 0, 0, 0)
+        online_root.setSpacing(6)
+
+        online_provider_form = QFormLayout()
+        online_provider_form.setContentsMargins(0, 0, 0, 0)
+        online_provider_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        self._online_provider_combo = QComboBox()
+        self._online_provider_combo.addItem("Google Translate (Miễn phí, không cần key)", "google")
+        self._online_provider_combo.addItem(
+            "OpenAI-compatible API (OpenAI / Gemini / DeepSeek...)",
+            "openai_compat",
+        )
+        self._online_provider_combo.currentIndexChanged.connect(self._update_engine_ui)
+        online_provider_form.addRow("Dịch vụ Online:", self._online_provider_combo)
+        online_root.addLayout(online_provider_form)
+
+        self._online_api_fields = QWidget(self._online_group)
+        online_api_form = QFormLayout(self._online_api_fields)
+        online_api_form.setContentsMargins(0, 0, 0, 0)
+        online_api_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        self._online_api_url = QLineEdit()
+        self._online_api_url.setPlaceholderText("https://api.openai.com/v1")
+        online_api_form.addRow("API URL:", self._online_api_url)
+
+        self._online_api_key = QLineEdit()
+        self._online_api_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self._online_api_key.setPlaceholderText("sk-...")
+        self._online_api_key.textChanged.connect(self._update_engine_ui)
+        online_api_form.addRow("API Key:", self._online_api_key)
+
+        self._online_model = QLineEdit()
+        self._online_model.setPlaceholderText("gpt-4o-mini")
+        self._online_model.textChanged.connect(self._update_engine_ui)
+        online_api_form.addRow("Model API:", self._online_model)
+        online_root.addWidget(self._online_api_fields)
+        form.addRow(self._online_group)
+
+        self._ollama_group = QWidget(page)
+        ollama_form = QFormLayout(self._ollama_group)
+        ollama_form.setContentsMargins(0, 0, 0, 0)
+        ollama_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+
         self._ollama_url = QLineEdit()
         self._ollama_url.setPlaceholderText("http://localhost:11434")
-        form.addRow("Ollama URL:", self._ollama_url)
+        ollama_form.addRow("Ollama URL:", self._ollama_url)
 
         model_row = QHBoxLayout()
         self._model_combo = QComboBox()
@@ -126,11 +171,12 @@ class SettingsDialog(QDialog):
         self._btn_refresh.clicked.connect(lambda: self._refresh_models(silent=False))
         model_row.addWidget(self._model_combo, 1)
         model_row.addWidget(self._btn_refresh)
-        form.addRow("Ollama Model:", model_row)
+        ollama_form.addRow("Ollama Model:", model_row)
 
         self._model_status = QLabel("")
         self._model_status.setStyleSheet("color: #64748B; font-size: 11px;")
-        form.addRow("", self._model_status)
+        ollama_form.addRow("", self._model_status)
+        form.addRow(self._ollama_group)
 
         self._source_lang = QComboBox()
         self._source_lang.setEditable(True)
@@ -228,7 +274,7 @@ class SettingsDialog(QDialog):
         self._timeout_spin = QSpinBox()
         self._timeout_spin.setRange(10, 300)
         self._timeout_spin.setSuffix(" giây")
-        form.addRow("Timeout Ollama:", self._timeout_spin)
+        form.addRow("Timeout mạng:", self._timeout_spin)
 
         self._custom_prompt = QLineEdit()
         self._custom_prompt.setPlaceholderText("VD: Dịch tự nhiên, giữ nguyên thuật ngữ IT")
@@ -435,31 +481,60 @@ class SettingsDialog(QDialog):
             self._launcher_status_label.setStyleSheet("color: #64748B; font-size: 11px;")
 
     def _update_engine_ui(self) -> None:
-        is_ollama = self._engine_combo.currentData() == "ollama"
-        for widget in (
-            self._ollama_url,
-            self._model_combo,
-            self._btn_refresh,
-            self._timeout_spin,
-            self._custom_prompt,
-        ):
-            widget.setEnabled(is_ollama)
+        engine = str(self._engine_combo.currentData() or "local")
+        is_ollama = engine == "ollama"
+        is_online = engine == "online"
+        provider = str(self._online_provider_combo.currentData() or "google")
+        is_api = is_online and provider == "openai_compat"
 
-        ok_local, local_info = is_local_engine_available(self._config.local_model_dir)
-        if not is_ollama:
+        self._online_group.setVisible(is_online)
+        self._online_api_fields.setVisible(is_api)
+        self._ollama_group.setVisible(is_ollama)
+
+        for widget in (self._ollama_url, self._model_combo, self._btn_refresh):
+            widget.setEnabled(is_ollama)
+        self._timeout_spin.setEnabled(is_ollama or is_online)
+        self._custom_prompt.setEnabled(is_ollama or is_api)
+
+        if is_online:
+            if provider == "google":
+                self._local_engine_status.setText(
+                    "Sẵn sàng dịch Online qua Google Translate (miễn phí, cần có Internet)."
+                )
+                self._local_engine_status.setStyleSheet("color: #16A34A; font-size: 11px;")
+            else:
+                has_key = bool(self._online_api_key.text().strip())
+                model_name = self._online_model.text().strip() or "gpt-4o-mini"
+                if has_key:
+                    self._local_engine_status.setText(
+                        f"Sẵn sàng dịch qua OpenAI-compatible API (model: {model_name})."
+                    )
+                    self._local_engine_status.setStyleSheet("color: #16A34A; font-size: 11px;")
+                else:
+                    self._local_engine_status.setText(
+                        "Nhập API Key bên dưới để dùng OpenAI-compatible API."
+                    )
+                    self._local_engine_status.setStyleSheet("color: #D97706; font-size: 11px;")
+        elif is_ollama:
+            self._local_engine_status.setText("Đang dùng server Ollama theo cấu hình bên dưới.")
+            self._local_engine_status.setStyleSheet("color: #64748B; font-size: 11px;")
+        else:
+            ok_local, local_info = is_local_engine_available(self._config.local_model_dir)
             if ok_local:
                 self._local_engine_status.setText(f"Sẵn sàng dịch offline (không cần Ollama): {local_info}")
                 self._local_engine_status.setStyleSheet("color: #16A34A; font-size: 11px;")
             else:
                 self._local_engine_status.setText(local_info)
                 self._local_engine_status.setStyleSheet("color: #D97706; font-size: 11px;")
-        else:
-            self._local_engine_status.setText("Đang dùng server Ollama theo cấu hình bên dưới.")
-            self._local_engine_status.setStyleSheet("color: #64748B; font-size: 11px;")
 
     def _populate_from_config(self) -> None:
         idx = self._engine_combo.findData(self._config.translation_engine)
         self._engine_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        p_idx = self._online_provider_combo.findData(self._config.online_provider)
+        self._online_provider_combo.setCurrentIndex(p_idx if p_idx >= 0 else 0)
+        self._online_api_url.setText(self._config.online_api_url)
+        self._online_api_key.setText(self._config.online_api_key)
+        self._online_model.setText(self._config.online_model)
         self._ollama_url.setText(self._config.ollama_url)
         self._model_combo.setCurrentText(self._config.ollama_model)
         self._source_lang.setCurrentText(self._config.source_language)
@@ -513,6 +588,10 @@ class SettingsDialog(QDialog):
             return
 
         self._config.translation_engine = str(self._engine_combo.currentData() or "local")
+        self._config.online_provider = str(self._online_provider_combo.currentData() or "google")
+        self._config.online_api_url = self._online_api_url.text().strip() or "https://api.openai.com/v1"
+        self._config.online_api_key = self._online_api_key.text().strip()
+        self._config.online_model = self._online_model.text().strip() or "gpt-4o-mini"
         self._config.ollama_url = self._ollama_url.text().strip() or "http://localhost:11434"
         self._config.ollama_model = self._model_combo.currentText().strip()
         self._config.source_language = self._source_lang.currentText().strip() or "Auto"
